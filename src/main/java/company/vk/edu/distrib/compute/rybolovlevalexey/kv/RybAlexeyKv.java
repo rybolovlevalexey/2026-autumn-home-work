@@ -9,13 +9,12 @@ import company.vk.edu.distrib.compute.rybolovlevalexey.urlshortener.RybolovlevAl
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.NoSuchElementException;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 public class RybAlexeyKv implements KVService {
     private static final String METHOD_GET = "GET";
@@ -27,15 +26,13 @@ public class RybAlexeyKv implements KVService {
 
     private final HttpServer server;
     private final Dao<byte[]> dao;
-    private final ExecutorService executor;
+    private static final int MAX_BODY_SIZE = 1024 * 1024;
+    private static final int READ_BUFFER_SIZE = 8192;
+
     private static final Logger log = LoggerFactory.getLogger(RybAlexeyKv.class);
 
     public RybAlexeyKv(int port) throws IOException {
         this.server = HttpServer.create(new InetSocketAddress(port), 0);
-
-        final var threadPoolSize = 8;
-        this.executor = Executors.newFixedThreadPool(threadPoolSize);
-        this.server.setExecutor(this.executor);
 
         final Path dataDir = Path.of(System.getProperty("java.io.tmpdir"), "rybolovlevalexey-kv-data");
         this.dao = RybolovlevAlexeyPersistentDao.bytesBased(dataDir.resolve("entity-" + port + ".properties"));
@@ -50,9 +47,9 @@ public class RybAlexeyKv implements KVService {
             log.info("Received request /v0/status");
             final var requestMethod = httpExchange.getRequestMethod();
             if (METHOD_GET.equals(requestMethod)) {
-                httpExchange.sendResponseHeaders(200, 0);
+                httpExchange.sendResponseHeaders(200, -1);
             } else {
-                httpExchange.sendResponseHeaders(405, 0);
+                httpExchange.sendResponseHeaders(405, -1);
             }
             httpExchange.close();
         };
@@ -65,16 +62,16 @@ public class RybAlexeyKv implements KVService {
             var method = httpExchange.getRequestMethod();
             final var path = httpExchange.getRequestURI().getPath();
             final String uriStr = httpExchange.getRequestURI().toString();
-            if (uriStr.split("id=").length < uriMinPartsCount) {
-                httpExchange.sendResponseHeaders(400, 0);
+            if (!uriStr.contains("?id=") || uriStr.split("\\?id=").length < uriMinPartsCount) {
+                httpExchange.sendResponseHeaders(400, -1);
                 httpExchange.close();
                 return;
             }
-            final var entityID = uriStr.split("id=")[1];
+            final var entityID = uriStr.split("\\?id=")[1];
             log.info("Received request at {} with method {} and entityID {}", path, method, entityID);
 
             if (entityID.isEmpty()) {
-                httpExchange.sendResponseHeaders(400, 0);
+                httpExchange.sendResponseHeaders(400, -1);
                 httpExchange.close();
                 return;
             }
@@ -84,18 +81,39 @@ public class RybAlexeyKv implements KVService {
                     getEntityHandler(httpExchange, entityID);
                     break;
                 case METHOD_PUT:
-                    byte[] body = httpExchange.getRequestBody().readAllBytes();
-                    putEntityHandler(httpExchange, entityID, body);
+                    try {
+                        byte[] body = readBodyWithLimit(httpExchange);
+                        putEntityHandler(httpExchange, entityID, body);
+                    } catch (BodyTooLargeException e) {
+                        httpExchange.sendResponseHeaders(400, -1);
+                        log.info("PUT for entityID {} rejected: body too large", entityID);
+                        httpExchange.close();
+                    }
                     break;
                 case METHOD_DELETE:
                     deleteEntityHandler(httpExchange, entityID);
                     break;
                 default:
-                    httpExchange.sendResponseHeaders(405, 0);
+                    httpExchange.sendResponseHeaders(405, -1);
                     httpExchange.close();
                     break;
             }
         };
+    }
+
+    private byte[] readBodyWithLimit(HttpExchange httpExchange) throws IOException {
+        final var in = httpExchange.getRequestBody();
+        final var out = new ByteArrayOutputStream();
+        final byte[] buffer = new byte[READ_BUFFER_SIZE];
+
+        int read;
+        while ((read = in.read(buffer)) != -1) {
+            if (out.size() + read > MAX_BODY_SIZE) {
+                throw new BodyTooLargeException();
+            }
+            out.write(buffer, 0, read);
+        }
+        return out.toByteArray();
     }
 
     private void getEntityHandler(HttpExchange httpExchange, String entityID) throws IOException {
@@ -109,10 +127,10 @@ public class RybAlexeyKv implements KVService {
 
             log.info("getEntityHandler for entityID {} 200 and body {}", entityID, entityResult);
         } catch (IllegalArgumentException e) {
-            httpExchange.sendResponseHeaders(422, 0);
+            httpExchange.sendResponseHeaders(422, -1);
             log.info("getEntityHandler for entityID {} 422", entityID);
         } catch (NoSuchElementException e) {
-            httpExchange.sendResponseHeaders(404, 0);
+            httpExchange.sendResponseHeaders(404, -1);
             log.info("getEntityHandler for entityID {} 404", entityID);
         }
         httpExchange.close();
@@ -122,11 +140,11 @@ public class RybAlexeyKv implements KVService {
         log.info("Using putEntityHandler with entityID {} and body {}", entityID, body);
         try {
             dao.upsert(entityID, body);
-            httpExchange.sendResponseHeaders(201, 0);
+            httpExchange.sendResponseHeaders(201, -1);
             log.info("putEntityHandler for entityID {} 201", entityID);
             httpExchange.close();
         } catch (IllegalArgumentException e) {
-            httpExchange.sendResponseHeaders(422, 0);
+            httpExchange.sendResponseHeaders(422, -1);
             log.info("putEntityHandler for entityID {} 422", entityID);
             httpExchange.close();
         }
@@ -136,11 +154,11 @@ public class RybAlexeyKv implements KVService {
         log.info("Using deleteEntityHandler with entityID {}", entityID);
         try {
             dao.delete(entityID);
-            httpExchange.sendResponseHeaders(202, 0);
+            httpExchange.sendResponseHeaders(202, -1);
             log.info("deleteEntityHandler for entityID {} 202", entityID);
             httpExchange.close();
         } catch (IllegalArgumentException e) {
-            httpExchange.sendResponseHeaders(422, 0);
+            httpExchange.sendResponseHeaders(422, -1);
             log.info("deleteEntityHandler for entityID {} 422", entityID);
             httpExchange.close();
         }
@@ -154,7 +172,10 @@ public class RybAlexeyKv implements KVService {
     @Override
     public void stop() {
         this.server.stop(1);
-        this.executor.shutdown();
+    }
+
+    private static final class BodyTooLargeException extends IOException {
+        private static final long serialVersionUID = 1L;
     }
 
     private record ErrorHandler(HttpHandler delegate) implements HttpHandler {
@@ -164,12 +185,14 @@ public class RybAlexeyKv implements KVService {
                 delegate.handle(exchange);
             } catch (IllegalArgumentException e) {
                 final var message = e.getMessage();
-                exchange.sendResponseHeaders(422, message.length());
-                exchange.getResponseBody().write(message.getBytes(StandardCharsets.UTF_8));
+                final var body = message.getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(422, body.length);
+                exchange.getResponseBody().write(body);
             } catch (Exception e) {
                 final var message = e.getMessage();
-                exchange.sendResponseHeaders(500, message.length());
-                exchange.getResponseBody().write(message.getBytes(StandardCharsets.UTF_8));
+                final var body = message.getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(500, body.length);
+                exchange.getResponseBody().write(body);
             }
             exchange.close();
         }
