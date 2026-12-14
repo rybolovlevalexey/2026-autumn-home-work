@@ -24,11 +24,11 @@ public class RybAlexeyKv implements KVService {
     private static final String LINK_ENTITY_V0 = "/v0/entity";
     private static final String LINK_STATUS_V0 = "/v0/status";
 
-    private final HttpServer server;
-    private final Dao<byte[]> dao;
     private static final int MAX_BODY_SIZE = 1024 * 1024;
     private static final int READ_BUFFER_SIZE = 8192;
 
+    private final HttpServer server;
+    private final Dao<byte[]> dao;
     private static final Logger log = LoggerFactory.getLogger(RybAlexeyKv.class);
 
     public RybAlexeyKv(int port) throws IOException {
@@ -106,8 +106,9 @@ public class RybAlexeyKv implements KVService {
         final var out = new ByteArrayOutputStream();
         final byte[] buffer = new byte[READ_BUFFER_SIZE];
 
-        int read;
-        while ((read = in.read(buffer)) != -1) {
+        var read = 0;
+        while (read != -1) {
+            read = in.read(buffer);
             if (out.size() + read > MAX_BODY_SIZE) {
                 throw new BodyTooLargeException();
             }
