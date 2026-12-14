@@ -22,9 +22,8 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.NoSuchElementException;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.locks.ReentrantLock;
+import java.nio.charset.StandardCharsets;
 
 public class RybAlexeyKv implements KVService {
     private static final String METHOD_GET = "GET";
@@ -40,7 +39,6 @@ public class RybAlexeyKv implements KVService {
 
     private final HttpServer server;
     private final Dao<byte[]> dao;
-    private final ExecutorService executor;
     private static final Logger log = LoggerFactory.getLogger(RybAlexeyKv.class);
     private final RybAlexeyRendezvousHash<Integer> hash = new RybAlexeyRendezvousHash<>();
     private final int port;
@@ -52,10 +50,6 @@ public class RybAlexeyKv implements KVService {
         this.server = HttpServer.create(new InetSocketAddress(port), 0);
         this.port = port;
         this.client = HttpClient.newHttpClient();
-
-        final var threadPoolSize = 8;
-        this.executor = Executors.newFixedThreadPool(threadPoolSize);
-        this.server.setExecutor(this.executor);
 
         final Path dataDir = Path.of(System.getProperty("java.io.tmpdir"), "rybolovlevalexey-kv-data");
         this.dao = RybolovlevAlexeyPersistentDao.bytesBased(dataDir.resolve("entity-" + port + ".properties"));
@@ -128,12 +122,9 @@ public class RybAlexeyKv implements KVService {
         final var in = httpExchange.getRequestBody();
         final var out = new ByteArrayOutputStream();
         final byte[] buffer = new byte[READ_BUFFER_SIZE];
-        int read;
-        while (true) {
+        int read = 0;
+        while (read != -1) {
             read = in.read(buffer);
-            if (read == -1) {
-                break;
-            }
             if (out.size() + read > MAX_BODY_SIZE) {
                 throw new BodyTooLargeException();
             }
@@ -402,11 +393,30 @@ public class RybAlexeyKv implements KVService {
     @Override
     public void stop() {
         this.server.stop(1);
-        this.executor.shutdown();
     }
 
     private static final class BodyTooLargeException extends IOException {
         @Serial
         private static final long serialVersionUID = 1L;
+    }
+
+    private record ErrorHandler(HttpHandler delegate) implements HttpHandler {
+        @Override
+        public void handle(HttpExchange exchange) throws IOException {
+            try {
+                delegate.handle(exchange);
+            } catch (IllegalArgumentException e) {
+                final var message = e.getMessage();
+                final var body = message.getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(422, body.length);
+                exchange.getResponseBody().write(body);
+            } catch (Exception e) {
+                final var message = e.getMessage();
+                final var body = message.getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(500, body.length);
+                exchange.getResponseBody().write(body);
+            }
+            exchange.close();
+        }
     }
 }
