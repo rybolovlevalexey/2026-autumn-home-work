@@ -80,8 +80,12 @@ public class RybAlexeyKv implements KVService {
 
             final var path = httpExchange.getRequestURI().getPath();
             final String uriStr = httpExchange.getRequestURI().toString();
+
             var entityParams = RequestParserUtils.parseEntityHandlerParams(uriStr, clusterPorts.size());
-            if (entityParams.badRequest()) {
+            var uriMinPartsCount = 2;
+
+            if (!uriStr.contains("?id=") || uriStr.split("\\?id=").length < uriMinPartsCount 
+                  || entityParams.badRequest()) {
                 httpExchange.sendResponseHeaders(400, -1);
                 httpExchange.close();
                 return;
@@ -122,7 +126,8 @@ public class RybAlexeyKv implements KVService {
         final var in = httpExchange.getRequestBody();
         final var out = new ByteArrayOutputStream();
         final byte[] buffer = new byte[READ_BUFFER_SIZE];
-        int read = 0;
+
+        var read = 0;
         while (read != -1) {
             read = in.read(buffer);
             if (out.size() + read > MAX_BODY_SIZE) {
