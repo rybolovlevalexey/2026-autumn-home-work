@@ -74,7 +74,11 @@ public class RybAlexeyModerationService implements ModerationService {
             log.warn("failed to decode link created event", e);
 
             var recordDlt = new ProducerRecord<>(TOPIC_LINKS_CREATED_DLT, record.key(), record.value());
-            recordDlt.headers().add("error", e.getMessage().getBytes(StandardCharsets.UTF_8));
+            var errorMsg = e.getMessage();
+            if (errorMsg == null) {
+                errorMsg = e.toString();
+            }
+            recordDlt.headers().add("error", errorMsg.getBytes(StandardCharsets.UTF_8));
             producer.send(recordDlt);
 
             return;
